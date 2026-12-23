@@ -343,3 +343,69 @@ class TestPortSeparation:
         """MCP's original server hardcoded 8000, colliding with uvicorn."""
         assert settings.MCP_PORT != settings.API_PORT
         assert settings.MCP_PORT == 8001
+
+
+class TestBearerToken:
+    """MCP_AUTH_TOKEN used to be required in production and then never checked."""
+
+    @pytest.fixture
+    def client(self):
+        from starlette.applications import Starlette
+        from starlette.middleware import Middleware
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+        from starlette.testclient import TestClient
+
+        from ai_devops_assistant.mcp_server.auth import BearerTokenMiddleware
+
+        app = Starlette(
+            routes=[Route("/mcp", lambda request: PlainTextResponse("tools"), methods=["POST"])],
+            middleware=[Middleware(BearerTokenMiddleware, token="s3cret-token")],
+        )
+        return TestClient(app)
+
+    def test_a_request_without_a_token_is_rejected(self, client):
+        response = client.post("/mcp")
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"].startswith("Bearer")
+
+    def test_a_wrong_token_is_rejected(self, client):
+        response = client.post("/mcp", headers={"Authorization": "Bearer wrong"})
+        assert response.status_code == 401
+
+    def test_another_scheme_is_rejected(self, client):
+        response = client.post("/mcp", headers={"Authorization": "Basic s3cret-token"})
+        assert response.status_code == 401
+
+    def test_the_right_token_reaches_the_server(self, client):
+        response = client.post("/mcp", headers={"Authorization": "Bearer s3cret-token"})
+        assert response.status_code == 200
+        assert response.text == "tools"
+
+    def test_an_empty_token_cannot_be_configured(self):
+        from ai_devops_assistant.mcp_server.auth import BearerTokenMiddleware
+
+        with pytest.raises(ValueError):
+            BearerTokenMiddleware(app=None, token="")
+
+
+class TestRunWiresTheToken:
+    def test_run_passes_the_auth_middleware_to_the_server(self):
+        from ai_devops_assistant.mcp_server import server as server_module
+        from ai_devops_assistant.mcp_server.auth import BearerTokenMiddleware
+
+        fake = MagicMock()
+        with (
+            patch.object(settings, "MCP_AUTH_TOKEN", "token"),
+            patch.object(server_module, "create_server", return_value=fake),
+        ):
+            server_module.run()
+
+        middleware = fake.run.call_args.kwargs["middleware"]
+        assert [m.cls for m in middleware] == [BearerTokenMiddleware]
+
+    def test_no_token_means_no_middleware_outside_production(self):
+        from ai_devops_assistant.mcp_server import server as server_module
+
+        with patch.object(settings, "MCP_AUTH_TOKEN", None):
+            assert server_module.auth_middleware() is None

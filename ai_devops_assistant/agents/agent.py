@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -30,6 +31,9 @@ logger = logging.getLogger(__name__)
 # available in the DONE event's tool_results; this is only what the UI shows on a
 # chip before the user expands it.
 TOOL_SUMMARY_MAX_CHARS = 200
+
+# How many recent turns the agent keeps in execution_history.
+EXECUTION_HISTORY_LIMIT = 100
 
 
 def _messages_to_trace(messages: list[dict[str, str]]) -> str:
@@ -135,6 +139,13 @@ class AgentTask:
     status: str = "pending"
     result: Any | None = None
     error: str | None = None
+    # Content the operator did not write — retrieved documents and tool output.
+    # Kept apart from the instruction stream and fenced before it reaches the
+    # model (OWASP LLM01); see agents/fencing.py. It lives on the task, which is
+    # per request, and not on the agent, which every request shares: on the
+    # agent, one user's SQL rows or documents could land in another user's
+    # prompt when two chats ran at once.
+    untrusted_sections: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -196,13 +207,12 @@ class DevOpsAgent:
         # every concurrent request — it leaked one user's history into the next
         # user's context. Memory is resolved per call from session_id instead.
 
-        # Agent state
+        # Agent state. Nothing per request lives here: untrusted content travels
+        # on the AgentTask. The history is a bounded summary of recent turns
+        # (no response text), so a long-running process does not grow without
+        # limit or keep every answer it ever gave in memory.
         self.current_task: AgentTask | None = None
-        self.execution_history: list[dict[str, Any]] = []
-        # Content the operator did not write — retrieved documents and tool
-        # output. Kept apart from the instruction stream and fenced before it
-        # reaches the model (OWASP LLM01); see agents/fencing.py.
-        self._untrusted_sections: list[tuple[str, str]] = []
+        self.execution_history: deque[dict[str, Any]] = deque(maxlen=EXECUTION_HISTORY_LIMIT)
 
     async def initialize(self) -> None:
         """Initialize agent components."""
@@ -328,8 +338,7 @@ class DevOpsAgent:
                 self.execution_history.append(
                     {
                         "timestamp": asyncio.get_event_loop().time(),
-                        "task": task.description,
-                        "response": response.content,
+                        "task_id": task.id,
                         "tool_calls": len(response.tool_calls),
                         "confidence": response.confidence_score,
                     }
@@ -475,7 +484,7 @@ class DevOpsAgent:
                     # Tool output is untrusted: SQL rows and log lines contain
                     # end-user-controlled text. It is fenced with the retrieved
                     # documents rather than appended to the instruction context.
-                    self._untrusted_sections.append(
+                    task.untrusted_sections.append(
                         (f"output of {tool_call.tool_name}", str(tool_call.result))
                     )
 
@@ -535,10 +544,10 @@ class DevOpsAgent:
 
         Retrieved documents are *not* returned here. They are untrusted (anyone
         who can ingest a page controls them) and are collected separately into
-        self._untrusted_sections so they can be fenced rather than concatenated
+        task.untrusted_sections so they can be fenced rather than concatenated
         into the instruction stream. See agents/fencing.py.
         """
-        self._untrusted_sections = []
+        task.untrusted_sections = []
         context_parts = []
 
         # Add conversation history if available. Passed in per call — reading it
@@ -577,7 +586,7 @@ class DevOpsAgent:
                                 "Retrieved document contains injection-shaped text "
                                 f"(source={doc.metadata.get('source', 'unknown')}): {suspicious}"
                             )
-                        self._untrusted_sections.append(("retrieved document", content))
+                        task.untrusted_sections.append(("retrieved document", content))
             except Exception as e:
                 logger.warning(f"RAG context gathering failed: {e}")
 
@@ -742,7 +751,7 @@ class DevOpsAgent:
         # Untrusted content goes in its own message, fenced and labelled, before
         # the user's actual request. Keeping it out of the system message is what
         # makes the instruction/data boundary expressible at all.
-        untrusted = build_untrusted_message(self._untrusted_sections)
+        untrusted = build_untrusted_message(task.untrusted_sections)
         if untrusted:
             messages.append(untrusted)
 

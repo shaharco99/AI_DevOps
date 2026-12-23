@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import logging
 
+from starlette.middleware import Middleware
+
 from ai_devops_assistant.config.settings import settings
 from ai_devops_assistant.mcp_server.adapters import register_registry_tools
+from ai_devops_assistant.mcp_server.auth import BearerTokenMiddleware
 from ai_devops_assistant.tools.tool_executor import get_tool_registry
 
 logger = logging.getLogger(__name__)
@@ -89,4 +92,16 @@ def run() -> None:
         transport="streamable-http",
         host=settings.MCP_HOST,
         port=settings.MCP_PORT,
+        middleware=auth_middleware(),
     )
+
+
+def auth_middleware() -> list[Middleware] | None:
+    """The middleware that enforces MCP_AUTH_TOKEN on every request.
+
+    None when no token is configured, which check_auth_configuration() only
+    allows outside production (and logs loudly).
+    """
+    if not settings.MCP_AUTH_TOKEN:
+        return None
+    return [Middleware(BearerTokenMiddleware, token=settings.MCP_AUTH_TOKEN)]
