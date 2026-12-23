@@ -87,9 +87,7 @@ class PrometheusMiddleware:
             # The scrape itself would otherwise be most of the traffic.
             if not (route == "/metrics" and method == "GET"):
                 HTTP_REQUESTS.labels(method, route, str(status)).inc()
-                HTTP_REQUEST_DURATION.labels(method, route).observe(
-                    time.perf_counter() - started
-                )
+                HTTP_REQUEST_DURATION.labels(method, route).observe(time.perf_counter() - started)
 
 
 def exposition() -> tuple[bytes, str]:
