@@ -123,8 +123,8 @@ class TestMessageBoundary:
 
     It used to concatenate the system prompt, retrieved context and tool output
     into a single user message. Tool output now travels fenced in
-    _untrusted_sections (see agents/fencing.py), so it is no longer a parameter
-    here at all.
+    the task's untrusted_sections (see agents/fencing.py), so it is no longer a
+    parameter here at all.
     """
 
     def test_system_prompt_is_its_own_message(self):
@@ -145,10 +145,10 @@ class TestMessageBoundary:
         from ai_devops_assistant.agents.agent import AgentTask
 
         agent = DevOpsAgent()
-        agent._untrusted_sections = [("retrieved document", "UNTRUSTED DOC")]
-        messages = agent._build_response_messages(
-            AgentTask(description="q"), context="", system_prompt="SYSTEM RULES"
+        task = AgentTask(
+            description="q", untrusted_sections=[("retrieved document", "UNTRUSTED DOC")]
         )
+        messages = agent._build_response_messages(task, context="", system_prompt="SYSTEM RULES")
 
         assert "UNTRUSTED DOC" not in messages[0]["content"], "never in the system turn"
         assert any("UNTRUSTED DOC" in m["content"] for m in messages[1:])
@@ -157,10 +157,8 @@ class TestMessageBoundary:
         from ai_devops_assistant.agents.agent import AgentTask
 
         agent = DevOpsAgent()
-        agent._untrusted_sections = []
-        messages = agent._build_response_messages(
-            AgentTask(description="just a question"), "", "SYSTEM"
-        )
+        task = AgentTask(description="just a question", untrusted_sections=[])
+        messages = agent._build_response_messages(task, "", "SYSTEM")
         assert "Context Information" not in messages[-1]["content"]
         assert [m["role"] for m in messages] == ["system", "user"]
 

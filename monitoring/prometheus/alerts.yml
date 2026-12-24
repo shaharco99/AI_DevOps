@@ -14,7 +14,10 @@ groups:
           description: "Backend service has been down for more than 5 minutes"
 
       - alert: HighErrorRate
-        expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.05
+        # A ratio of all requests, as the description says, not 5xx per second.
+        expr: >-
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+          / sum(rate(http_requests_total[5m])) > 0.05
         for: 5m
         labels:
           severity: warning
@@ -23,7 +26,11 @@ groups:
           description: "Error rate is above 5% for the last 5 minutes"
 
       - alert: HighLatency
-        expr: histogram_quantile(0.95, http_request_duration_seconds_bucket) > 1.0
+        # Chat streams for seconds by design, so it is measured on its own panel, not here.
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (
+            rate(http_request_duration_seconds_bucket{route!~"/chat.*"}[5m])
+          )) > 1.0
         for: 5m
         labels:
           severity: warning

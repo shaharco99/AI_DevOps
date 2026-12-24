@@ -90,6 +90,7 @@ def create_app() -> FastAPI:
         health,
         metrics,
         models,
+        prometheus,
         rag,
         run_sql,
     )
@@ -111,6 +112,9 @@ def create_app() -> FastAPI:
     # error detail — an operational profile of the deployment. Liveness probes
     # use /health, which stays open.
     app.include_router(metrics.router, dependencies=auth_deps)
+    # GET /metrics for Prometheus: open, counts and latencies only (see the module).
+    # Same path as the authenticated POST query route, different method.
+    app.include_router(prometheus.router)
 
     # Web UI. Mounted at /ui rather than / so it cannot shadow an API route, and
     # served same-origin, which is why no CORS entry is needed for it.
@@ -169,6 +173,12 @@ def create_app() -> FastAPI:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+
+    # Added last, so it is outermost: it also counts requests that a middleware
+    # above rejects (a 400 from TrustedHost, an error turned into a 500).
+    from ai_devops_assistant.observability.prometheus import PrometheusMiddleware
+
+    app.add_middleware(PrometheusMiddleware)
 
     logger.debug("FastAPI application created successfully")
     return app
