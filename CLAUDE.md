@@ -45,7 +45,7 @@ pytest tests/unit --cov=ai_devops_assistant --cov-report=term-missing
 
 pytest-asyncio runs in `asyncio_mode = "auto"` — write async tests as plain `async def`, no decorator needed. `tests/conftest.py` provides `test_db_session` (in-memory aiosqlite with all tables created) and `mock_settings`. Markers: `unit`, `integration`, `slow`, `external`.
 
-About 500 Python tests plus browser e2e tests (`tests/e2e`, Playwright). `rag/` beyond the document loaders, `services/multi_llm.py`, `observability/`, `ml/`, `evaluation/` and `benchmarking/` have **no tests** — exercise changes there manually.
+About 500 Python tests plus browser e2e tests (`tests/e2e`, Playwright). `rag/` beyond the document loaders, `observability/`, `ml/`, `evaluation/` and `benchmarking/` have **no tests** — exercise changes there manually.
 
 Do not call `asyncio.run()` inside a test: it closes the event loop that later pytest-asyncio tests reuse, and unrelated tests fail depending on order. Write an `async def` test instead.
 
@@ -84,7 +84,7 @@ The core path spans several modules and is the main thing to understand before c
 1. `main.py` — app factory (`create_app()`), registers routers from `api/routes/` and logging/error middleware from `api/middleware.py`. Lifespan hook initializes the DB (`database/session.py:init_db`) and closes the LLM client on shutdown.
 2. `api/routes/chat.py` → `agents/agent.py:get_agent(db_session)`. **`agents/agent.py` is the live agent** used by `/chat`.
 3. `_execute_task` runs **a single linear pass**: `_gather_context` (recent messages + RAG + role context) → `_create_execution_plan` (one LLM call returning a JSON step array) → `for step in plan` dispatching tools or reasoning steps → `_generate_final_response`.
-4. Tool calls go through `tools/tool_executor.py`: `ToolRegistry` instantiates tools at startup **gated by `ENABLE_*` feature flags in settings**, and `ToolExecutor` dispatches by name. Registered names: `sql_query_tool`, `kubernetes_tool`, `log_analysis_tool`, `metrics_tool`, `pipeline_status_tool`.
+4. Tool calls go through `tools/tool_executor.py`: `ToolRegistry` instantiates tools at startup **gated by `ENABLE_*` feature flags in settings**, and `ToolExecutor` dispatches by name. Registered names: `sql_query_tool`, `shell_tool` (off by default, `ENABLE_SHELL_TOOL`), `kubernetes_tool`, `log_analysis_tool`, `metrics_tool`, `pipeline_status_tool`.
 5. The SQL and log tools read the request's `AsyncSession` from a ContextVar (`database/context.py`), bound by `api/dependencies.py:get_db_session`.
 
 There is **no re-planning and no reflection**: the plan is generated once and executed straight through. `AgentConfig.max_tool_iterations` caps the tool calls one plan may make; `enable_reflection` is declared but never read.
@@ -103,7 +103,7 @@ The SQL tool is deliberately restricted: SELECT-only plus injection-pattern bloc
 
 Two competing provider abstractions exist; know which one you're in.
 
-- `services/llm_service.py:get_llm_service()` is **what `/chat` uses**. It dispatches on `settings.LLM_PROVIDER`: `anthropic` → `AnthropicService`, anything else → `OllamaService` (default model `llama3`). Both expose the same `chat`/`generate`/`health_check` surface.
+- `services/llm_service.py:get_llm_service()` is **what `/chat` uses**. It dispatches on `settings.LLM_PROVIDER`: `anthropic` → `AnthropicService`, anything else → `OllamaService` (default model `qwen2.5-coder:7b`). Both expose the same `chat`/`generate`/`health_check` surface.
 - `services/multi_llm.py` is the richer abstraction (`LLMProvider` ABC, `LLMFactory`, `FallbackLLMClient` with fallback chains) but is used **only** by the CLI and benchmarking, never by the chat path. `services/model_registry.py` — HuggingFace/Ollama model discovery, also CLI-only.
 - The two disagree on interface shape: `multi_llm` providers take a prompt string, while the agent calls `chat(messages)`. Consolidating them requires reconciling that first.
 - Prompts live under `prompts/` and are versioned/rendered via `agents/prompt_manager.py` (Jinja2) — but the live agent uses the hardcoded `SYSTEM_PROMPT` in `agents/prompts.py`, not PromptManager.
